@@ -1,0 +1,277 @@
+/**
+  ****************************(C) COPYRIGHT 2019 DJI****************************
+  * @file       pid.c/h
+  * @brief      pid实现函数，包括初始化，PID计算函数，
+  * @note       
+  * @history
+  *  Version    Date            Author          Modification
+  *  V1.0.0     Dec-26-2018     RM              1. 完成
+  *
+  @verbatim
+  ==============================================================================
+
+  ==============================================================================
+  @endverbatim
+  ****************************(C) COPYRIGHT 2019 DJI****************************
+  */
+
+#include "pid.h"
+#include "main.h"
+#include "math.h"
+#include "Chassis_Code.h"
+uint8_t  start_falg;
+fp32 fast=1.4;
+uint16_t  max_cnt =400;
+#define LimitMax(input, max)   \
+    {                          \
+        if (input > max)       \
+        {                      \
+            input = max;       \
+        }                      \
+        else if (input < -max) \
+        {                      \
+            input = -max;      \
+        }                      \
+    }
+
+/**
+  * @brief          pid struct data init
+  * @param[out]     pid: PID struct data point
+  * @param[in]      mode: PID_POSITION: normal pid
+  *                 PID_DELTA: delta pid
+  * @param[in]      PID: 0: kp, 1: ki, 2:kd
+  * @param[in]      max_out: pid max out
+  * @param[in]      max_iout: pid max iout
+  * @retval         none
+  */
+/**
+  * @brief          pid struct data init
+  * @param[out]     pid: PID结构数据指针
+  * @param[in]      mode: PID_POSITION:普通PID
+  *                 PID_DELTA: 差分PID
+  * @param[in]      PID: 0: kp, 1: ki, 2:kd
+  * @param[in]      max_out: pid最大输出
+  * @param[in]      max_iout: pid最大积分输出
+  * @retval         none
+  */
+void PID_init(pid_type_def *pid, uint8_t mode, const fp32 PID[3], fp32 max_out, fp32 max_iout)
+{
+    if (pid == NULL || PID == NULL)
+    {
+        return;
+    }
+    pid->mode = mode;
+    pid->Kp = PID[0];
+    pid->Ki = PID[1];
+    pid->Kd = PID[2];
+    pid->max_out = max_out;
+    pid->max_iout = max_iout;
+    pid->Dbuf[0] = pid->Dbuf[1] = pid->Dbuf[2] = 0.0f;
+    pid->error[0] = pid->error[1] = pid->error[2] = pid->Pout = pid->Iout = pid->Dout = pid->out = 0.0f;
+		
+		pid->FAST = fast;
+		pid->reference[0] = pid->reference[1] = pid->reference[2] = 0.0f;
+		
+}
+
+/**
+  * @brief          pid calculate 
+  * @param[out]     pid: PID struct data point
+  * @param[in]      ref: feedback data 
+  * @param[in]      set: set point
+  * @retval         pid out
+  */
+/**
+  * @brief          pid计算
+  * @param[out]     pid: PID结构数据指针
+  * @param[in]      ref: 反馈数据
+  * @param[in]      set: 设定值
+  * @retval         pid输出
+  */
+fp32 PID_calc(pid_type_def *pid, fp32 ref, fp32 set)
+{
+	if(pid->last_set != set)
+	{
+		start_falg =1;
+		pid->last_set = set;
+	}
+	if(start_falg)
+	{
+		if(pid->cnt > max_cnt){
+			pid->cnt = 0;
+			start_falg = 0;
+		}
+		else
+			pid->cnt++;
+	}
+	
+    if (pid == NULL)
+    {
+        return 0.0f;
+    }
+
+    pid->error[2] = pid->error[1];
+    pid->error[1] = pid->error[0];
+    pid->set = set;
+		
+//    pid->fdb = ref;
+//    pid->error[0] = set - ref;
+		
+		pid->reference[2] = pid->reference[1];
+    pid->reference[1] = pid->reference[0];
+		pid->reference[0] = ref;
+		pid->fdb = (pid->reference[0] + pid->reference[1] + pid->reference[2]) / 3.0f;
+    pid->error[0] = set - pid->fdb;
+		if(!start_falg){
+		if(fabs(pid->error[0]) > 100 && pid->cnt == 0&& pid->last_set!=0){
+			pid->k= pid->FAST;
+			pid->cnt ++;
+		}
+		else if(pid->k != 1 && pid->cnt < max_cnt/20)
+			pid->cnt ++;
+		else 
+			{
+			pid->k= 1;
+			pid->cnt = 0;
+		}
+		}
+    if (pid->mode == PID_POSITION)
+    {
+				pid->Dbuf[0] = (pid->error[0] - pid->error[1]);
+//				if(fabs(pid->Dbuf[0]) >= 800)
+//					pid->error[0] = pid->error[1];
+				
+        pid->Pout = pid->Kp *pid->k* pid->error[0];
+        pid->Iout += pid->Ki * pid->error[0];
+        pid->Dbuf[2] = pid->Dbuf[1];
+        pid->Dbuf[1] = pid->Dbuf[0];
+        	
+        pid->Dout = pid->Kd * pid->Dbuf[0];
+        LimitMax(pid->Iout, pid->max_iout);
+        pid->out = pid->Pout + pid->Iout + pid->Dout;
+        LimitMax(pid->out, pid->max_out);
+    }
+    else if (pid->mode == PID_DELTA)
+    {
+        pid->Pout = pid->Kp * (pid->error[0] - pid->error[1]);
+        pid->Iout = pid->Ki * pid->error[0];
+        pid->Dbuf[2] = pid->Dbuf[1];
+        pid->Dbuf[1] = pid->Dbuf[0];
+        pid->Dbuf[0] = (pid->error[0] - 2.0f * pid->error[1] + pid->error[2]);
+        pid->Dout = pid->Kd * pid->Dbuf[0];
+        pid->out += pid->Pout + pid->Iout + pid->Dout;
+        LimitMax(pid->out, pid->max_out);
+    }
+    return pid->out;
+}
+
+/**
+  * @brief          pid out clear
+  * @param[out]     pid: PID struct data point
+  * @retval         none
+  */
+/**
+  * @brief          pid 输出清除
+  * @param[out]     pid: PID结构数据指针
+  * @retval         none
+  */
+void PID_clear(pid_type_def *pid)
+{
+    if (pid == NULL)
+    {
+        return;
+    }
+
+    pid->error[0] = pid->error[1] = pid->error[2] = 0.0f;
+    pid->Dbuf[0] = pid->Dbuf[1] = pid->Dbuf[2] = 0.0f;
+    pid->out = pid->Pout = pid->Iout = pid->Dout = 0.0f;
+    pid->fdb = pid->set = 0.0f;
+}
+
+fp32 SHOOT_PID_calc(pid_type_def *pid, fp32 ref, fp32 set,fp32 real_ref,uint8_t id)
+{
+
+	
+    if (pid == NULL)
+    {
+        return 0.0f;
+    }
+	
+		pid->reference[2] = pid->reference[1];
+    pid->reference[1] = pid->reference[0];
+		pid->reference[0] = ref;
+		pid->fdb = (pid->reference[0] + pid->reference[1] + pid->reference[2]) / 3.0f;
+	
+		if(pid->last_set != set)
+		{
+			pid->start_flag =1;
+			pid->last_set = set;
+		}
+		if(pid->start_flag)
+		{
+			if(pid->cnt > max_cnt){
+				pid->cnt = 0;
+				pid->start_flag = 0;
+			}
+			else
+				pid->cnt++;
+				pid->fdb = real_ref;
+		}
+		else{
+		if(fabs(set - real_ref )> 65 && pid->cnt == 0&& pid->last_set!=0){
+			pid->k= 0;
+			pid->cnt ++;
+		}
+		else if(pid->k != 1 && pid->cnt < max_cnt/50 && id > 2 )
+			pid->cnt ++;
+
+		else if(pid->k != 1 && pid->cnt < max_cnt/25)
+		{
+			pid->cnt ++;			pid->k= pid->FAST;
+			
+		}
+		else 
+			{
+			pid->k= 1;
+			pid->cnt = 0;
+		}
+		}
+    pid->error[2] = pid->error[1];
+    pid->error[1] = pid->error[0];
+    pid->set = set;
+		
+//    pid->fdb = ref;
+//    pid->error[0] = set - ref;
+
+    pid->error[0] = set - pid->fdb;
+		
+    if (pid->mode == PID_POSITION)
+    {
+				pid->Dbuf[0] = (pid->error[0] - pid->error[1]);
+//				if(fabs(pid->Dbuf[0]) >= 800)
+//					pid->error[0] = pid->error[1];
+				pid->Iout += pid->Ki * pid->error[0]*(pid->start_flag == 1?1:0);;//		
+			
+        pid->Pout = pid->Kp *pid->k* pid->error[0];
+
+        pid->Dbuf[2] = pid->Dbuf[1];
+        pid->Dbuf[1] = pid->Dbuf[0];
+        	
+        pid->Dout = pid->Kd * pid->Dbuf[0];
+        LimitMax(pid->Iout, pid->max_iout);
+				pid->out = pid->k == 0?0:(pid->Pout + pid->Iout + pid->Dout);
+        LimitMax(pid->out, pid->max_out);
+    }
+    else if (pid->mode == PID_DELTA)
+    {
+        pid->Pout = pid->Kp * (pid->error[0] - pid->error[1]);
+        pid->Iout = pid->Ki * pid->error[0];
+        pid->Dbuf[2] = pid->Dbuf[1];
+        pid->Dbuf[1] = pid->Dbuf[0];
+        pid->Dbuf[0] = (pid->error[0] - 2.0f * pid->error[1] + pid->error[2]);
+        pid->Dout = pid->Kd * pid->Dbuf[0];
+        pid->out += pid->Pout + pid->Iout + pid->Dout;
+        LimitMax(pid->out, pid->max_out);
+    }
+    return pid->out;
+}
